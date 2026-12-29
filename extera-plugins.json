@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "Frost Plugins",
+  "author": "froz8n",
+  "plugins": [
+    {
+      "id": "frost_optimize",
+      "name": "FrostOptimize",
+      "description": "Предзагрузка меню и разовый замер задержек UI. Экспериментальная версия.",
+      "author": "froz8n",
+      "version": "0.1.0",
+      "icon": "exteraPlugins/1",
+      "app_version": ">=12.5.1",
+      "sdk_version": ">=1.4.4.3",
+      "category": [
+        "tools"
+      ],
+      "file": "plugins/FrostOptimize.plugin",
+      "size": 3299,
+      "sha256": "bb7e586d165a0999fc2e78a63568dbd7c57984219b26f7e75421c48ba3e08120"
+    }
+  ]
+}
