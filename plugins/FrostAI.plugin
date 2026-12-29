@@ -15,7 +15,7 @@ __name__ = "FrostAI"
 __author__ = "froz8n"
 __description__ = "Черновики ответов в личных чатах. Google Gemini Hydrogen · Low. 18+"
 __icon__ = "exteraPlugins/1"
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.3"
 __category__ = "tools"
@@ -86,7 +86,7 @@ def diagnostic(exc):
                        ("SecurityException","Android запретил запрос")):
         if part in name:
             return label
-    return "FrostAI 0.2.0 · "+name.split(".")[-1][:48]
+    return "FrostAI 0.2.1 · "+name.split(".")[-1][:48]
 
 def call(key, prompt):
     data = {"model":"gemini-4-hydrogen", "store":False, "input":prompt,
@@ -281,14 +281,23 @@ def panel(f,options,insert,again,count):
     return d
 
 class ReplyHook(MethodHook):
-    def __init__(self,p):
+    def __init__(self,p,field=False):
         self.p=p
+        self.field=field
+
     def after_hooked_method(self,param):
         try:
-            if self.p.enabled:
-                self.p.reply(param.thisObject,param.args[0])
-        except Exception:
-            pass
+            if self.field:
+                if len(param.args)<2 or param.args[1] is None:
+                    return
+                if param.thisObject!=get_last_fragment():
+                    return
+                msg=param.args[1]
+            else:
+                msg=param.args[0]
+            self.p.reply(param.thisObject,msg)
+        except Exception as exc:
+            self.p.issue("Обработка ответа",exc)
 
 class FrostAI(BasePlugin):
     def on_plugin_load(self):
@@ -301,12 +310,17 @@ class FrostAI(BasePlugin):
                     self.key=decode_secret(blob)
         except Exception:
             self.storage_error=True
-        self.hooked=False
-        try:
-            cls=find_class("org.telegram.ui.Components.ChatActivityEnterView")
-            self.hooked=bool(self.hook_all_methods(cls,"setReplyingMessageObject",ReplyHook(self)))
-        except Exception:
-            pass
+        self.hooks=[]
+        for clsname,method,field in (
+            ("org.telegram.ui.Components.ChatActivityEnterView","setReplyingMessageObject",False),
+            ("org.telegram.ui.ChatActivity","showFieldPanel",True)):
+            try:
+                cls=find_class(clsname)
+                if self.hook_all_methods(cls,method,ReplyHook(self,field)):
+                    self.hooks.append(method)
+            except Exception:
+                continue
+        self.hooked=bool(self.hooks)
         self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
             text="FrostAI · варианты / доступ",icon="msg_reply",on_click=self.menu))
 
@@ -335,6 +349,8 @@ class FrostAI(BasePlugin):
     def reset(self,*args):
         self.close_panel()
         self.enabled={}
+        self.quiet=set()
+        self.last_event="Свайпов пока не было"
         self.key=""
         self.token=object()
         self.session=object()
@@ -344,13 +360,24 @@ class FrostAI(BasePlugin):
     def on_plugin_unload(self):
         self.reset()
 
+    def issue(self,stage,exc):
+        self.last_event=stage+" · "+type(exc).__name__.split(".")[-1][:32]
+        run_on_ui_thread(lambda:note("FrostAI · "+self.last_event))
+
+    def status(self,*args):
+        d=dialog()
+        d.set_title("FrostAI · 0.2.1")
+        d.set_message("Обработчики: "+(", ".join(self.hooks) or "нет")+"\nКлюч: "+("загружен" if self.key else "отсутствует")+"\nАктивных чатов: "+str(len(self.enabled))+"\n"+self.last_event)
+        d.set_positive_button("ОК",lambda *_:None)
+        d.show()
+
     def create_settings(self):
-        return [Header(text="Hydrogen · Low · v0.2.0"),
+        return [Header(text="Hydrogen · Low · v0.2.1"),
                 Text(text="Ключ Google AI Studio",subtext=("Ошибка хранилища · введи ключ заново" if getattr(self,"storage_error",False) else ("Ключ загружен · нажми для замены" if getattr(self,"key","") else "Сохранить на устройстве")),on_click=self.enter),
                 Text(text="Проверить Hydrogen Low",subtext="Пробная генерация без переписки. Расходует квоту.",on_click=self.test),
                 Input(key="style_hint",text="Пожелания к стилю",default="",subtext="Необязательно. Без личных данных."),
                 Text(text="Удалить ключ и память FrostAI",on_click=self.forget),
-                Text(text="Доступ через меню сообщения",subtext="Свайп доступен" if getattr(self,"hooked",False) else "Используй долгое нажатие → FrostAI")]
+                Text(text="Диагностика свайпа",subtext="Последнее событие и состояние доступа",on_click=self.status)]
 
     def enter(self,*args):
         from android.widget import EditText
@@ -396,7 +423,7 @@ class FrostAI(BasePlugin):
         note("Проверяю доступ к Hydrogen…")
         self.generate(self.token,None,None,None)
 
-    def menu(self,ctx):
+    def menu(self,ctx,swipe_token=None):
         try:
             f=get_last_fragment()
             m=ctx.get("message")
@@ -408,38 +435,72 @@ class FrostAI(BasePlugin):
             if k in self.enabled:
                 def disable(*_):
                     self.enabled.pop(k,None)
+                    self.quiet.add(k)
                     self.token=object()
                     note("Память чата очищена")
                 d=dialog()
                 d.set_title("FrostAI · Hydrogen Low")
                 d.set_items(["Предложить ответы","Отключить и очистить память"],
-                            lambda _,i:self.start(f,m,k,False) if i==0 else disable())
+                            lambda _,i:self.launch(f,m,k,None) if i==0 else disable())
                 d.show()
                 return
             session=self.session
             def allow(*_):
                 if session is self.session and f==get_last_fragment() and chat(f)==k:
+                    if swipe_token is not None and swipe_token is not self.token:
+                        return note("Выбран другой ответ. Свайпни ещё раз")
+                    self.quiet.discard(k)
                     self.enabled[k]=[]
-                    run_on_ui_thread(lambda:self.start(f,m,k,False),250)
+                    self.last_event="Чат включён"
+                    run_on_ui_thread(lambda:self.launch(f,m,k,swipe_token),250)
             d=dialog()
-            d.set_title("Разрешить для этого диалога? · 18+")
+            d.set_title("FrostAI · включить в этом чате? · 18+")
             d.set_message("При выборе ответа Google получит выбранный текст, до 300 последних реплик и до 30 прошлых примеров твоего стиля. До 1500 сообщений в памяти до перезапуска. Возможна плата. Используй только при наличии разрешения на обработку и явного действующего согласия обоих участников. На бесплатном API нельзя отправлять личную или конфиденциальную информацию. Отключение — в этом же меню.")
             d.set_positive_button("Есть согласие, включить",allow)
-            d.set_negative_button("Отмена",lambda *_:None)
+            d.set_negative_button("Не сейчас",lambda *_:self.quiet.add(k))
             d.show()
-        except Exception:
-            note("Открой личный чат и выбери сообщение")
+        except Exception as exc:
+            self.issue("Доступ к чату",exc)
+
+    def launch(self,f,m,k,token):
+        if token is not None and token is not self.token:
+            return
+        try:
+            self.start(f,m,k,token is not None)
+        except Exception as exc:
+            self.issue("Запуск",exc)
 
     def reply(self,view,m):
-        f=get_last_fragment()
-        if editor(f)!=view:
-            return
         self.close_panel()
-        self.token=object()
-        k=chat(f)
-        if m and k in self.enabled:
-            t=self.token
-            run_on_ui_thread(lambda:self.start(f,m,k,True) if t is self.token else None,550)
+        self.token=t=object()
+        if m is None:
+            return
+        self.last_event="Получено событие ответа"
+        def selected():
+            if self.token is not t:
+                return
+            try:
+                f=get_last_fragment()
+                k=chat(f)
+                if k[2]<=0 or k[2]>=2**40 or k[2]==k[1] or k[2]%(1<<32)==0 or m.isOut():
+                    self.last_event="Нужно входящее сообщение в личном чате"
+                    return
+                if int(m.getDialogId())!=k[2]:
+                    self.last_event="Диалог изменился"
+                    return
+                if k in self.quiet:
+                    self.last_event="Отключено через меню чата"
+                    return
+                if not self.key:
+                    self.last_event="Ключ не загружен"
+                    return note("FrostAI · введи ключ в настройках")
+                if k not in self.enabled:
+                    self.last_event="Запрос доступа к чату"
+                    return self.menu({"message":m},t)
+                self.launch(f,m,k,t)
+            except Exception as exc:
+                self.issue("Свайп",exc)
+        run_on_ui_thread(selected,350)
 
     def start(self,f,m,k,swipe):
         if k not in self.enabled or f!=get_last_fragment() or chat(f)!=k or int(m.getDialogId())!=k[2]:
@@ -504,6 +565,7 @@ class FrostAI(BasePlugin):
                 self.window=d
         def finish(rows):
             if valid():
+                self.last_event="Запрос Hydrogen · "+str(len(rows))+" сообщений в памяти"
                 self.enabled[k]=rows
                 self.generate(t,(rows,target,hint),show,valid)
         def history():
@@ -552,10 +614,12 @@ class FrostAI(BasePlugin):
                         self.generate(t,([],target,hint),show,valid)
                 run_on_ui_thread(fallback)
         if valid():
+            self.last_event="Загрузка истории"
             note("FrostAI · подбираю ответы…")
             threading.Thread(target=history,daemon=True).start()
         else:
-            note("Выбери FrostAI через меню сообщения")
+            self.last_event="Не удалось проверить выбранную реплику"
+            note("Зажми сообщение → FrostAI → Предложить ответы")
 
     def generate(self,t,context,show,valid):
         key=self.key
@@ -563,8 +627,10 @@ class FrostAI(BasePlugin):
             if self.token is not t or (valid and not valid()):
                 return
             if error:
+                self.last_event=error
                 note(error)
             elif show:
+                self.last_event="Получены варианты"
                 show(value)
             else:
                 note("Hydrogen Low доступен")
