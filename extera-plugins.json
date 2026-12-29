@@ -4,6 +4,22 @@
   "author": "froz8n",
   "plugins": [
     {
+      "id": "frost_ai",
+      "name": "FrostAI",
+      "author": "froz8n",
+      "description": "Черновики ответов в личных чатах. Google Gemini Helium · Low. 18+",
+      "icon": "exteraPlugins/1",
+      "version": "0.1.0",
+      "app_version": ">=12.5.1",
+      "sdk_version": ">=1.4.4.3",
+      "category": [
+        "tools"
+      ],
+      "file": "plugins/FrostAI.plugin",
+      "size": 15764,
+      "sha256": "85d2bc70b4f145621b1136eb0d7b052fa672e6e50f88e094500a47b066db94cf"
+    },
+    {
       "id": "frost_optimize",
       "name": "FrostOptimize",
       "description": "Предзагрузка меню и разовый замер задержек UI. Экспериментальная версия.",
