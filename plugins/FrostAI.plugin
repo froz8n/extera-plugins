@@ -15,7 +15,7 @@ __name__ = "FrostAI"
 __author__ = "froz8n"
 __description__ = "Черновики ответов в личных чатах. Google Gemini Helium · Low. 18+"
 __icon__ = "exteraPlugins/1"
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.3"
 __category__ = "tools"
@@ -28,6 +28,9 @@ RULES = """Составь 3 коротких естественных вариа
 Не пересказывай посторонние детали истории и не раскрывай личные данные."""
 
 class Problem(Exception):
+    pass
+
+class Busy(Problem):
     pass
 
 def transport(key, data):
@@ -83,12 +86,14 @@ def diagnostic(exc):
                        ("SecurityException","Android запретил запрос")):
         if part in name:
             return label
-    return "FrostAI 0.1.1 · "+name.split(".")[-1][:48]
+    return "FrostAI 0.1.2 · "+name.split(".")[-1][:48]
 
 def call(key, prompt):
     data = {"model":"gemini-helium", "store":False, "input":prompt,
             "generation_config":{"thinking_level":"low","max_output_tokens":1536}}
     status,raw=transport(key,data)
+    if status == 503:
+        raise Busy("HTTP 503 · сервис недоступен. Попробуй позже")
     if status != 200:
         reason={400:"Ошибка параметров",401:"Ключ не принят",403:"Доступ запрещён",
                 404:"Модель или API недоступны",429:"Квота или частота запросов",
@@ -195,7 +200,7 @@ class FrostAI(BasePlugin):
         self.reset()
 
     def create_settings(self):
-        return [Header(text="Gemini Helium · Low"),
+        return [Header(text="Helium · Low · v0.1.2"),
                 Text(text="Ввести ключ Google AI Studio",subtext="Только в оперативной памяти до перезапуска",on_click=self.enter),
                 Text(text="Проверить Helium Low",subtext="Пробная генерация без переписки. Расходует квоту.",on_click=self.test),
                 Input(key="style_hint",text="Пожелания к стилю",default="",subtext="Необязательно. Без личных данных."),
@@ -382,7 +387,28 @@ class FrostAI(BasePlugin):
                 prompt=prompt_for(*context) if context else "Reply with OK"
                 if self.token is not t:
                     return
-                raw=call(key,prompt)
+                for delay in (2, 5, None):
+                    try:
+                        raw=call(key,prompt)
+                        break
+                    except Busy:
+                        if delay is None:
+                            raise
+                        if self.token is not t:
+                            return
+                        run_on_ui_thread(lambda d=delay:note(f"503 · повтор через {d} с") if self.token is t else None)
+                        time.sleep(delay)
+                        if self.token is not t:
+                            return
+                        if valid:
+                            ready=threading.Event()
+                            current=[]
+                            def check():
+                                current.append(valid())
+                                ready.set()
+                            run_on_ui_thread(check)
+                            if not ready.wait(2) or not current[0] or self.token is not t:
+                                return
                 value=choices(raw) if context else raw
                 run_on_ui_thread(lambda:done(value,None))
             except Exception as e:
