@@ -13,9 +13,9 @@ from ui.alert import AlertDialogBuilder
 __id__ = "frost_ai"
 __name__ = "FrostAI"
 __author__ = "froz8n"
-__description__ = "Черновики ответов в личных чатах. Google Gemini Helium · Low. 18+"
+__description__ = "Черновики ответов в личных чатах. Google Gemini Hydrogen · Low. 18+"
 __icon__ = "exteraPlugins/1"
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.3"
 __category__ = "tools"
@@ -86,10 +86,10 @@ def diagnostic(exc):
                        ("SecurityException","Android запретил запрос")):
         if part in name:
             return label
-    return "FrostAI 0.1.2 · "+name.split(".")[-1][:48]
+    return "FrostAI 0.1.3 · "+name.split(".")[-1][:48]
 
 def call(key, prompt):
-    data = {"model":"gemini-helium", "store":False, "input":prompt,
+    data = {"model":"gemini-4-hydrogen", "store":False, "input":prompt,
             "generation_config":{"thinking_level":"low","max_output_tokens":1536}}
     status,raw=transport(key,data)
     if status == 503:
@@ -200,9 +200,9 @@ class FrostAI(BasePlugin):
         self.reset()
 
     def create_settings(self):
-        return [Header(text="Helium · Low · v0.1.2"),
+        return [Header(text="Hydrogen · Low · v0.1.3"),
                 Text(text="Ввести ключ Google AI Studio",subtext="Только в оперативной памяти до перезапуска",on_click=self.enter),
-                Text(text="Проверить Helium Low",subtext="Пробная генерация без переписки. Расходует квоту.",on_click=self.test),
+                Text(text="Проверить Hydrogen Low",subtext="Пробная генерация без переписки. Расходует квоту.",on_click=self.test),
                 Input(key="style_hint",text="Пожелания к стилю",default="",subtext="Необязательно. Без личных данных."),
                 Text(text="Сбросить ключ и все диалоги",on_click=self.reset),
                 Text(text="Доступ через меню сообщения",subtext="Свайп доступен" if getattr(self,"hooked",False) else "Используй долгое нажатие → FrostAI")]
@@ -220,7 +220,7 @@ class FrostAI(BasePlugin):
                 return note("Проверь формат ключа")
             self.reset()
             self.key=key
-            note("Ключ принят. Нажми «Проверить Helium Low»")
+            note("Ключ принят. Нажми «Проверить Hydrogen Low»")
         d=dialog()
         d.set_title("Ключ на этот сеанс · 18+")
         d.set_view(field)
@@ -232,7 +232,7 @@ class FrostAI(BasePlugin):
         if not self.key:
             return note("Сначала введи ключ")
         self.token=object()
-        note("Проверяю доступ к Helium…")
+        note("Проверяю доступ к Hydrogen…")
         self.generate(self.token,None,None,None)
 
     def menu(self,ctx):
@@ -250,7 +250,7 @@ class FrostAI(BasePlugin):
                     self.token=object()
                     note("Память чата очищена")
                 d=dialog()
-                d.set_title("FrostAI · Helium Low")
+                d.set_title("FrostAI · Hydrogen Low")
                 d.set_items(["Предложить ответы","Отключить и очистить память"],
                             lambda _,i:self.start(f,m,k,False) if i==0 else disable())
                 d.show()
@@ -381,7 +381,7 @@ class FrostAI(BasePlugin):
             elif show:
                 show(value)
             else:
-                note("Helium Low доступен")
+                note("Hydrogen Low доступен")
         def work():
             try:
                 prompt=prompt_for(*context) if context else "Reply with OK"
