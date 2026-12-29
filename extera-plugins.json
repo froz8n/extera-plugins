@@ -9,15 +9,15 @@
       "author": "froz8n",
       "description": "Черновики ответов в личных чатах. Google Gemini Hydrogen · Low. 18+",
       "icon": "exteraPlugins/1",
-      "version": "0.1.3",
+      "version": "0.2.0",
       "app_version": ">=12.5.1",
       "sdk_version": ">=1.4.4.3",
       "category": [
         "tools"
       ],
       "file": "plugins/FrostAI.plugin",
-      "size": 19653,
-      "sha256": "26d5ce40bd8dfc5e9833d12e0510f7cbfb51aeb8dff0df595157668dc9cae21c"
+      "size": 27135,
+      "sha256": "af9b808db0794cf9871832d3dcd1d1abdce5cbf974df553470d5a4b0a3de0967"
     },
     {
       "id": "frost_optimize",
