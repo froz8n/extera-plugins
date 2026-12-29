@@ -2,7 +2,6 @@ import json
 import re
 import threading
 import time
-import http.client
 from base_plugin import BasePlugin, MenuItemType, MenuItemData, MethodHook
 from client_utils import get_last_fragment, get_messages_controller, send_request, get_user_config
 from android_utils import run_on_ui_thread
@@ -16,7 +15,7 @@ __name__ = "FrostAI"
 __author__ = "froz8n"
 __description__ = "Черновики ответов в личных чатах. Google Gemini Helium · Low. 18+"
 __icon__ = "exteraPlugins/1"
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.3"
 __category__ = "tools"
@@ -31,30 +30,95 @@ RULES = """Составь 3 коротких естественных вариа
 class Problem(Exception):
     pass
 
+def transport(key, data):
+    from java.net import URL
+    from java.io import BufferedReader, InputStreamReader, OutputStreamWriter
+    conn = URL("https://generativelanguage.googleapis.com/v1beta/interactions").openConnection()
+    try:
+        conn.setInstanceFollowRedirects(False)
+        conn.setConnectTimeout(15000)
+        conn.setReadTimeout(35000)
+        conn.setRequestMethod("POST")
+        conn.setDoOutput(True)
+        conn.setRequestProperty("x-goog-api-key",key)
+        conn.setRequestProperty("Content-Type","application/json")
+        conn.setRequestProperty("Api-Revision","2026-05-20")
+        writer = OutputStreamWriter(conn.getOutputStream(),"UTF-8")
+        try:
+            writer.write(json.dumps(data,ensure_ascii=False))
+        finally:
+            writer.close()
+        status = int(conn.getResponseCode())
+        stream = conn.getInputStream() if status==200 else conn.getErrorStream()
+        if stream is None:
+            return status,""
+        reader = BufferedReader(InputStreamReader(stream,"UTF-8"))
+        try:
+            lines=[]
+            total=0
+            while True:
+                line=reader.readLine()
+                if line is None:
+                    break
+                total+=len(str(line))+1
+                if total>1000000:
+                    raise Problem("Ответ превышает лимит размера")
+                lines.append(str(line))
+            return status,"\n".join(lines)
+        finally:
+            reader.close()
+    finally:
+        conn.disconnect()
+
+def diagnostic(exc):
+    if isinstance(exc,Problem):
+        return str(exc)
+    name=type(exc).__name__
+    for part,label in (("UnknownHost","DNS · не найден адрес Google"),
+                       ("SocketTimeout","Истекло время ожидания Google"),
+                       ("SSLHandshake","TLS · ошибка проверки соединения"),
+                       ("SSL","Ошибка защищённого соединения"),
+                       ("ConnectException","Нет соединения с Google"),
+                       ("SocketException","Соединение прервано"),
+                       ("SecurityException","Android запретил запрос")):
+        if part in name:
+            return label
+    return "FrostAI 0.1.1 · "+name.split(".")[-1][:48]
+
 def call(key, prompt):
     data = {"model":"gemini-helium", "store":False, "input":prompt,
             "generation_config":{"thinking_level":"low","max_output_tokens":1536}}
-    conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=35)
+    status,raw=transport(key,data)
+    if status != 200:
+        reason={400:"Ошибка параметров",401:"Ключ не принят",403:"Доступ запрещён",
+                404:"Модель или API недоступны",429:"Квота или частота запросов",
+                503:"Сервис перегружен"}.get(status,"Ошибка запроса")
+        s=raw.lower()
+        if "user location" in s or "unsupported region" in s:
+            reason="Регион не поддерживается"
+        elif "api_key_invalid" in s or "api key not valid" in s:
+            reason="Неверный ключ"
+        elif "billing" in s and status in (400,403):
+            reason="Проверь оплату проекта"
+        raise Problem(f"HTTP {status} · {reason}")
     try:
-        conn.request("POST", "/v1beta/interactions", json.dumps(data,ensure_ascii=False).encode(),
-                     {"x-goog-api-key":key,"Content-Type":"application/json","Api-Revision":"2026-05-20"})
-        res = conn.getresponse()
-        raw = res.read(1000000).decode(errors="replace")
-        if res.status != 200:
-            reason = {400:"Проверь ключ и параметры",401:"Ключ не принят",403:"Доступ запрещён",
-                      404:"Модель недоступна",429:"Лимит запросов или квота"}.get(res.status,"Ошибка Google")
-            if "location" in raw.lower() or "region" in raw.lower():
-                reason = "Регион не поддерживается"
-            raise Problem(f"Google {res.status} · {reason}")
-        obj = json.loads(raw)
-        parts = [c.get("text","") for s in obj.get("steps",[]) if s.get("type")=="model_output"
-                 for c in s.get("content",[]) if c.get("type")=="text"]
-        text = "".join(parts).strip()
-        if not text:
-            raise Problem("Helium не вернул текст")
-        return text
-    finally:
-        conn.close()
+        obj=json.loads(raw)
+    except ValueError:
+        raise Problem("HTTP 200 · вместо JSON получен другой ответ")
+    if not isinstance(obj,dict):
+        raise Problem("HTTP 200 · неизвестная структура ответа")
+    parts=[]
+    for step in obj.get("steps") or []:
+        if isinstance(step,dict) and step.get("type")=="model_output":
+            for c in step.get("content") or []:
+                if isinstance(c,dict) and c.get("type")=="text" and isinstance(c.get("text"),str):
+                    parts.append(c["text"])
+    if not parts:
+        parts=[c["text"] for c in obj.get("outputs") or [] if isinstance(c,dict) and c.get("type")=="text" and isinstance(c.get("text"),str)]
+    text="".join(parts).strip()
+    if not text:
+        raise Problem("HTTP 200 · нет текста модели")
+    return text
 
 def choices(text):
     try:
@@ -322,6 +386,6 @@ class FrostAI(BasePlugin):
                 value=choices(raw) if context else raw
                 run_on_ui_thread(lambda:done(value,None))
             except Exception as e:
-                msg=str(e) if isinstance(e,Problem) else "Ошибка сети или формата ответа Google"
+                msg=diagnostic(e)
                 run_on_ui_thread(lambda:done(None,msg))
         threading.Thread(target=work,daemon=True).start()
