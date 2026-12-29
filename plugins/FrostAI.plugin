@@ -15,7 +15,7 @@ __name__ = "FrostAI"
 __author__ = "froz8n"
 __description__ = "Черновики ответов в личных чатах. Google Gemini Hydrogen · Low. 18+"
 __icon__ = "exteraPlugins/1"
-__version__ = "0.1.3"
+__version__ = "0.2.0"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.3"
 __category__ = "tools"
@@ -86,7 +86,7 @@ def diagnostic(exc):
                        ("SecurityException","Android запретил запрос")):
         if part in name:
             return label
-    return "FrostAI 0.1.3 · "+name.split(".")[-1][:48]
+    return "FrostAI 0.2.0 · "+name.split(".")[-1][:48]
 
 def call(key, prompt):
     data = {"model":"gemini-4-hydrogen", "store":False, "input":prompt,
@@ -166,6 +166,120 @@ def chat(f):
     a = int(f.getCurrentAccount())
     return a,int(get_user_config(account=a).getClientUserId()),int(f.getDialogId())
 
+ALIAS="froz8n.frost_ai.google.v1"
+
+def prefs():
+    from org.telegram.messenger import ApplicationLoader
+    return ApplicationLoader.applicationContext.getSharedPreferences("frost_ai_private_v1",0)
+
+def vault():
+    from java.security import KeyStore
+    ks=KeyStore.getInstance("AndroidKeyStore")
+    ks.load(None,None)
+    return ks
+
+def decode_secret(blob):
+    from android.util import Base64
+    from javax.crypto import Cipher
+    from javax.crypto.spec import GCMParameterSpec
+    iv,ct=blob.split(".",1)
+    c=Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.DECRYPT_MODE,vault().getKey(ALIAS,None),GCMParameterSpec(128,Base64.decode(iv,2)))
+    return bytes(c.doFinal(Base64.decode(ct,2))).decode("ascii")
+
+STORE_LOCK=threading.Lock()
+
+def save_secret(value):
+    from android.util import Base64
+    from android.security.keystore import KeyGenParameterSpec, KeyProperties
+    from javax.crypto import Cipher, KeyGenerator
+    ks=vault()
+    if not ks.containsAlias(ALIAS):
+        gen=KeyGenerator.getInstance("AES","AndroidKeyStore")
+        spec=KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        spec.setBlockModes(["GCM"])
+        spec.setEncryptionPaddings(["NoPadding"])
+        spec.setKeySize(256)
+        gen.init(spec.build())
+        key=gen.generateKey()
+    else:
+        key=ks.getKey(ALIAS,None)
+    c=Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.ENCRYPT_MODE,key)
+    encrypted=c.doFinal(value.encode("ascii"))
+    blob=str(Base64.encodeToString(c.getIV(),2))+"."+str(Base64.encodeToString(encrypted,2))
+    if decode_secret(blob)!=value or not prefs().edit().putString("secret",blob).commit():
+        raise Problem("Не удалось сохранить ключ")
+
+def panel(f,options,insert,again,count):
+    from android.app import Dialog
+    from android.widget import LinearLayout, TextView, ScrollView
+    from android.graphics.drawable import GradientDrawable,ColorDrawable
+    from android.view import Gravity
+    from android_utils import OnClickListener
+    from org.telegram.ui.ActionBar import Theme
+    a=f.getParentActivity()
+    metrics=a.getResources().getDisplayMetrics()
+    dp=lambda n:int(n*metrics.density+0.5)
+    color=lambda key:Theme.getColor(getattr(Theme,key))
+    bg=color("key_windowBackgroundWhite")
+    ink=color("key_windowBackgroundWhiteBlackText")
+    accent=color("key_windowBackgroundWhiteBlueText")
+    soft=color("key_windowBackgroundGray")
+    d=Dialog(a)
+    d.requestWindowFeature(1)
+    d.setCanceledOnTouchOutside(True)
+    w=d.getWindow()
+    w.setBackgroundDrawable(ColorDrawable(0))
+    w.setDimAmount(0.18)
+    w.setGravity(Gravity.BOTTOM)
+    w.setSoftInputMode(0x10 | 0x01)
+    def rounded(fill,r):
+        b=GradientDrawable()
+        b.setColor(fill)
+        b.setCornerRadius(float(dp(r)))
+        return b
+    layout=LinearLayout(a)
+    layout.setOrientation(1)
+    layout.setPadding(dp(12),dp(10),dp(12),dp(12))
+    layout.setBackground(rounded(bg,22))
+    def row(parent,label,fg,size,action=None,weight=False):
+        v=TextView(a)
+        v.setText(label)
+        v.setTextColor(fg)
+        v.setTextSize(float(size))
+        v.setGravity(Gravity.CENTER if weight else Gravity.CENTER_VERTICAL)
+        v.setPadding(dp(14),dp(12),dp(14),dp(12))
+        if action:
+            v.setBackground(rounded(soft,14))
+            v.setOnClickListener(OnClickListener(lambda _:action()))
+        lp=LinearLayout.LayoutParams(0 if weight else -1,-2)
+        if weight:
+            lp.weight=1.0
+        lp.setMargins(dp(3),dp(3),dp(3),dp(3))
+        parent.addView(v,lp)
+    row(layout,f"FrostAI   ·   Hydrogen Low   ·   {count} сообщ.",accent,14)
+    def choose(i):
+        d.dismiss()
+        insert(None,i)
+    for i,answer in enumerate(options):
+        row(layout,answer,ink,16,lambda i=i:choose(i))
+    bar=LinearLayout(a)
+    bar.setOrientation(0)
+    layout.addView(bar,-1,-2)
+    def reroll():
+        d.dismiss()
+        again()
+    row(bar,"Ещё варианты",accent,14,reroll,True)
+    row(bar,"Закрыть",ink,14,lambda:d.dismiss(),True)
+    scroll=ScrollView(a)
+    scroll.addView(layout,-1,-2)
+    d.setContentView(scroll)
+    width=min(metrics.widthPixels-dp(20),dp(520))
+    w.setLayout(width,-2)
+    d.show()
+    return d
+
 class ReplyHook(MethodHook):
     def __init__(self,p):
         self.p=p
@@ -179,6 +293,14 @@ class ReplyHook(MethodHook):
 class FrostAI(BasePlugin):
     def on_plugin_load(self):
         self.reset()
+        self.storage_error=False
+        try:
+            with STORE_LOCK:
+                blob=str(prefs().getString("secret",""))
+                if blob:
+                    self.key=decode_secret(blob)
+        except Exception:
+            self.storage_error=True
         self.hooked=False
         try:
             cls=find_class("org.telegram.ui.Components.ChatActivityEnterView")
@@ -188,7 +310,30 @@ class FrostAI(BasePlugin):
         self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU,
             text="FrostAI · варианты / доступ",icon="msg_reply",on_click=self.menu))
 
+    def close_panel(self):
+        old=getattr(self,"window",None)
+        self.window=None
+        if old is not None:
+            try:
+                run_on_ui_thread(lambda:old.dismiss())
+            except Exception:
+                pass
+
+    def forget(self,*args):
+        self.reset()
+        try:
+            with STORE_LOCK:
+                ok=prefs().edit().remove("secret").commit()
+                vault().deleteEntry(ALIAS)
+            if not ok:
+                raise Problem()
+            self.storage_error=False
+            note("Ключ, доступ и память удалены")
+        except Exception:
+            note("Не удалось подтвердить удаление сохранённого ключа")
+
     def reset(self,*args):
+        self.close_panel()
         self.enabled={}
         self.key=""
         self.token=object()
@@ -200,11 +345,11 @@ class FrostAI(BasePlugin):
         self.reset()
 
     def create_settings(self):
-        return [Header(text="Hydrogen · Low · v0.1.3"),
-                Text(text="Ввести ключ Google AI Studio",subtext="Только в оперативной памяти до перезапуска",on_click=self.enter),
+        return [Header(text="Hydrogen · Low · v0.2.0"),
+                Text(text="Ключ Google AI Studio",subtext=("Ошибка хранилища · введи ключ заново" if getattr(self,"storage_error",False) else ("Ключ загружен · нажми для замены" if getattr(self,"key","") else "Сохранить на устройстве")),on_click=self.enter),
                 Text(text="Проверить Hydrogen Low",subtext="Пробная генерация без переписки. Расходует квоту.",on_click=self.test),
                 Input(key="style_hint",text="Пожелания к стилю",default="",subtext="Необязательно. Без личных данных."),
-                Text(text="Сбросить ключ и все диалоги",on_click=self.reset),
+                Text(text="Удалить ключ и память FrostAI",on_click=self.forget),
                 Text(text="Доступ через меню сообщения",subtext="Свайп доступен" if getattr(self,"hooked",False) else "Используй долгое нажатие → FrostAI")]
 
     def enter(self,*args):
@@ -219,10 +364,26 @@ class FrostAI(BasePlugin):
             if not re.fullmatch(r"[A-Za-z0-9._-]{16,512}",key):
                 return note("Проверь формат ключа")
             self.reset()
-            self.key=key
-            note("Ключ принят. Нажми «Проверить Hydrogen Low»")
+            session=self.session
+            def persist():
+                try:
+                    with STORE_LOCK:
+                        if session is not self.session:
+                            return
+                        save_secret(key)
+                    success=True
+                except Exception:
+                    success=False
+                def ready():
+                    if session is not self.session:
+                        return
+                    self.key=key
+                    self.storage_error=not success
+                    note("Ключ сохранён на устройстве" if success else "Не удалось сохранить · ключ только на этот сеанс")
+                run_on_ui_thread(ready)
+            threading.Thread(target=persist,daemon=True).start()
         d=dialog()
-        d.set_title("Ключ на этот сеанс · 18+")
+        d.set_title("Сохранить ключ на устройстве · 18+")
         d.set_view(field)
         d.set_positive_button("Сохранить",save)
         d.set_negative_button("Отмена",lambda *_:None)
@@ -259,7 +420,7 @@ class FrostAI(BasePlugin):
             def allow(*_):
                 if session is self.session and f==get_last_fragment() and chat(f)==k:
                     self.enabled[k]=[]
-                    note("Включено. Свайпни сообщение или выбери FrostAI ещё раз")
+                    run_on_ui_thread(lambda:self.start(f,m,k,False),250)
             d=dialog()
             d.set_title("Разрешить для этого диалога? · 18+")
             d.set_message("При выборе ответа Google получит выбранный текст, до 300 последних реплик и до 30 прошлых примеров твоего стиля. До 1500 сообщений в памяти до перезапуска. Возможна плата. Используй только при наличии разрешения на обработку и явного действующего согласия обоих участников. На бесплатном API нельзя отправлять личную или конфиденциальную информацию. Отключение — в этом же меню.")
@@ -273,6 +434,7 @@ class FrostAI(BasePlugin):
         f=get_last_fragment()
         if editor(f)!=view:
             return
+        self.close_panel()
         self.token=object()
         k=chat(f)
         if m and k in self.enabled:
@@ -285,6 +447,7 @@ class FrostAI(BasePlugin):
         owner=m.messageOwner
         if not safe(owner) or not owner.message or m.isOut() or int(m.getId())<=0:
             return note("Выбери обычное входящее текстовое сообщение")
+        self.close_panel()
         self.token=t=object()
         target=str(owner.message)
         hint=str(self.get_setting("style_hint",""))
@@ -297,9 +460,14 @@ class FrostAI(BasePlugin):
                 if self.token is not t or f!=get_last_fragment() or chat(f)!=k:
                     return False
                 if swipe:
-                    current=get_private_field(editor(f),"replyingMessageObject")
-                    if current is None:
-                        current=get_private_field(f,"replyingMessageObject")
+                    current=None
+                    for obj in (editor(f),f):
+                        try:
+                            current=get_private_field(obj,"replyingMessageObject")
+                            if current is not None:
+                                break
+                        except Exception:
+                            pass
                     return current is not None and current.getId()==m.getId()
                 return True
             except Exception:
@@ -308,6 +476,7 @@ class FrostAI(BasePlugin):
             if not valid():
                 return
             def insert(_,i):
+                self.window=None
                 if not valid() or i<0 or i>=len(options):
                     return
                 try:
@@ -318,10 +487,21 @@ class FrostAI(BasePlugin):
                     v.setFieldText(options[i])
                 except Exception:
                     note("Не удалось вставить черновик")
-            d=dialog()
-            d.set_title("FrostAI · вставить черновик")
-            d.set_items(options,insert)
-            d.show()
+            def again():
+                self.window=None
+                if not valid():
+                    return
+                note("Подбираю другие ответы…")
+                prompt_hint=hint[:150]+" Предложи другие формулировки, избегай повторов: "+" / ".join(x[:90] for x in options)
+                self.generate(t,(self.enabled[k],target,prompt_hint),show,valid)
+            try:
+                self.window=panel(f,options,insert,again,len(self.enabled[k]))
+            except Exception:
+                d=dialog()
+                d.set_title("FrostAI · вставить черновик")
+                d.set_items(options+["Ещё варианты"],lambda obj,i:again() if i==len(options) else insert(obj,i))
+                d.show()
+                self.window=d
         def finish(rows):
             if valid():
                 self.enabled[k]=rows
@@ -351,7 +531,7 @@ class FrostAI(BasePlugin):
                         item=messages.get(i)
                         mid=int(item.id)
                         ids.append(mid)
-                        if safe(item) and item.message:
+                        if safe(item) and getattr(item,"message",None):
                             rows[mid]=(mid,bool(item.out),str(item.message)[:350])
                     if not ids:
                         break
@@ -364,9 +544,15 @@ class FrostAI(BasePlugin):
                             rows[row[0]]=row
                 merged=sorted(rows.values())[-1500:]
                 run_on_ui_thread(lambda:finish(merged))
-            except Exception:
-                run_on_ui_thread(lambda:note("Не удалось загрузить историю") if valid() else None)
+            except Exception as exc:
+                reason=type(exc).__name__.split(".")[-1][:35]
+                def fallback():
+                    if valid():
+                        note("История недоступна · "+reason+" · отвечаю по выбранной реплике")
+                        self.generate(t,([],target,hint),show,valid)
+                run_on_ui_thread(fallback)
         if valid():
+            note("FrostAI · подбираю ответы…")
             threading.Thread(target=history,daemon=True).start()
         else:
             note("Выбери FrostAI через меню сообщения")
